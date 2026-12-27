@@ -1,0 +1,119 @@
+name: Fork 语法与编译检查
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+  pull_request:
+
+concurrency:
+  group: fork-syntax-check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  xaml-xml-check:
+    name: AXAML / XML 与 i18n 重复键检查
+    runs-on: ubuntu-latest
+    if: github.repository_owner == 'Hydrooxzgen'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Validate XML/AXAML syntax and i18n keys
+        shell: python
+        run: |
+          import pathlib
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = pathlib.Path("src")
+          errors = []
+
+          # 1. XML / AXAML 语法检查（跳过子模块，避免误报第三方仓库）
+          excluded_parts = {
+              "AvaMotion", "CrashStackAnalyzer", "LiteSkinViewer",
+              "OnePointUI.Avalonia", "PaperConnect", "PeNet",
+              "PreLoadCpp", "ResourcePackConvert", "Round.SDK",
+              "bin", "obj",
+          }
+          exts = {".axaml", ".csproj", ".props", ".targets"}
+          checked_count = 0
+          for path in root.rglob("*"):
+              if not path.is_file() or path.suffix.lower() not in exts:
+                  continue
+              if any(part in excluded_parts for part in path.parts):
+                  continue
+              checked_count += 1
+              try:
+                  ET.parse(path)
+              except ET.ParseError as exc:
+                  errors.append(f"[XML ERROR] {path}: {exc}")
+
+          # 2. i18n 重复 x:Key 检查
+          i18n_dir = pathlib.Path("src/Localization/BedrockBoot.Localization/Resources/I18n")
+          key_pattern = re.compile(r'x:Key="([^"]+)"')
+          if i18n_dir.exists():
+              for axaml in sorted(i18n_dir.glob("*.axaml")):
+                  seen = {}
+                  for lineno, line in enumerate(axaml.read_text(encoding="utf-8-sig").splitlines(), start=1):
+                      match = key_pattern.search(line)
+                      if not match:
+                          continue
+                      key = match.group(1)
+                      if key in seen:
+                          errors.append(f"[DUP I18N KEY] {axaml}:{lineno} duplicates line {seen[key]} -> '{key}'")
+                      else:
+                          seen[key] = lineno
+
+          print(f"Checked {checked_count} XML/AXAML files.")
+          if errors:
+              for err in errors:
+                  print(err)
+              sys.exit(1)
+          print("All XML/AXAML and i18n checks passed.")
+
+  win-syntax-check:
+    name: Windows 编译检查 (C# / XAML)
+    runs-on: windows-latest
+    if: github.repository_owner == 'Hydrooxzgen'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore Windows dependencies
+        run: dotnet restore src/BedrockBoot/BedrockBoot.csproj -r win-x64
+
+      - name: Build Windows (no publish)
+        run: dotnet build src/BedrockBoot/BedrockBoot.csproj -c Release -r win-x64 --no-restore -clp:ErrorsOnly
+
+  linux-syntax-check:
+    name: Linux 编译检查 (跨平台守卫)
+    runs-on: ubuntu-latest
+    if: github.repository_owner == 'Hydrooxzgen'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore Linux dependencies
+        run: dotnet restore src/BedrockBoot/BedrockBoot.csproj -r linux-x64
+
+      - name: Build Linux (no publish)
+        run: dotnet build src/BedrockBoot/BedrockBoot.csproj -c Release -r linux-x64 --no-restore -clp:ErrorsOnly
